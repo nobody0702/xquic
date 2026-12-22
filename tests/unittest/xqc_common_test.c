@@ -12,6 +12,43 @@
 #include "src/common/xqc_fifo.h"
 #include "src/transport/xqc_conn.h"
 
+#include "src/common/xqc_log_event_callback.h"
+#include "src/transport/xqc_send_ctl.h"
+#include "src/congestion_control/xqc_bbr.h"
+
+static void
+capture_qlog(qlog_event_importance_t importance, const void *buf, size_t size, void *data)
+{
+    char *output = data;
+    CU_ASSERT_FATAL(size < XQC_MAX_LOG_LEN);
+    memcpy(output, buf, size);
+    output[size] = 0;
+}
+
+void
+xqc_test_qlog_bbr_metrics(void)
+{
+    char line[XQC_MAX_LOG_LEN] = {0};
+    xqc_log_callbacks_t callbacks = {.xqc_qlog_event_write = capture_qlog};
+    xqc_log_t log = {.log_event = 1, .qlog_importance = EVENT_IMPORTANCE_EXTRA,
+                     .log_callbacks = &callbacks, .user_data = line};
+    xqc_bbr_t bbr = {.min_rtt = 69418};
+    xqc_cong_ctrl_callback_t cc = xqc_bbr_cb;
+    xqc_send_ctl_t ctl = {.ctl_cong_callback = &cc, .ctl_cong = &bbr,
+        .ctl_srtt = 83000, .ctl_latest_rtt = 80123, .ctl_rttvar = 4321,
+        .ctl_pto_count = 0, .ctl_send_count = 103, .ctl_lost_count = 5,
+        .ctl_tlp_count = 2, .ctl_recv_count = 97};
+
+    xqc_log_REC_METRICS_UPDATED_callback(&log, __func__, &ctl);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|srtt:83000|latest_rtt:80123|ctl_rttvar:4321|"
+        "pto_count:0|min_rtt:69418|send:103|lost:5|tlp:2|recv:97|"));
+
+    ctl.ctl_pto_count = 1;
+    ctl.ctl_rttvar = 4294967301ULL;
+    xqc_log_REC_METRICS_UPDATED_callback(&log, __func__, &ctl);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|ctl_rttvar:4294967301|pto_count:1|min_rtt:69418|"));
+}
+
 void
 xqc_test_pool_allocation_alignment(void)
 {
