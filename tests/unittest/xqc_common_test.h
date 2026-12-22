@@ -12,6 +12,8 @@
 #include "src/transport/xqc_engine.h"
 
 void xqc_test_common();
+void xqc_test_qlog_recovery(void);
+void xqc_test_qlog_send_gates(void);
 void xqc_test_qlog_bbr_metrics(void);
 void xqc_test_pool_allocation_alignment(void);
 void xqc_test_pool_allocation_overflow(void);

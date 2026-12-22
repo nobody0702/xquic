@@ -68,6 +68,8 @@ main()
         || !CU_add_test(pSuite, "xqc_test_pq", xqc_test_pq)
         || !CU_add_test(pSuite, "xqc_test_common", xqc_test_common)
         || !CU_add_test(pSuite, "xqc_test_qlog_bbr_metrics", xqc_test_qlog_bbr_metrics)
+        || !CU_add_test(pSuite, "xqc_test_qlog_recovery", xqc_test_qlog_recovery)
+        || !CU_add_test(pSuite, "xqc_test_qlog_send_gates", xqc_test_qlog_send_gates)
         || !CU_add_test(pSuite, "xqc_test_pool_allocation_alignment",
                        xqc_test_pool_allocation_alignment)
         || !CU_add_test(pSuite, "xqc_test_pool_allocation_overflow",

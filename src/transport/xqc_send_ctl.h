@@ -137,6 +137,7 @@ typedef struct xqc_send_ctl_s {
 
     uint32_t                    ctl_max_bytes_in_flight;
     uint8_t                     ctl_is_cwnd_limited;
+    uint8_t                     ctl_qlog_send_wait; /* last observed send gate, per path */
 
     unsigned                    ctl_bytes_in_flight;
     uint32_t                    ctl_bytes_ack_eliciting_inflight[XQC_PNS_N];

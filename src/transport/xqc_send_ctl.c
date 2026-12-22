@@ -191,9 +191,42 @@ xqc_send_ctl_create(xqc_path_ctx_t *path)
     return send_ctl;
 }
 
+enum {
+    XQC_SEND_READY = 0,
+    XQC_SEND_WAIT_CWND,
+    XQC_SEND_WAIT_PACING,
+    XQC_SEND_WAIT_RESET
+};
+
+/* Observe the actual gate, never infer a wait from idle time or an ACK.
+ * A switch of reason ends the preceding interval. Reset is not a send. */
+static inline void
+xqc_qlog_send_gate(xqc_send_ctl_t *ctl, uint8_t state)
+{
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    if (ctl->ctl_qlog_send_wait == state
+        || (state == XQC_SEND_WAIT_RESET && !ctl->ctl_qlog_send_wait))
+    {
+        return;
+    }
+    xqc_log_t *log = ctl->ctl_conn->log;
+    if (!log->log_event || log->qlog_importance != EVENT_IMPORTANCE_EXTRA) {
+        return;
+    }
+
+    static const char *const names[] = {
+        "send_unblocked", "cwnd_blocked", "pacing_blocked", "send_wait_reset"
+    };
+    ctl->ctl_qlog_send_wait = state == XQC_SEND_WAIT_RESET ? XQC_SEND_READY : state;
+    xqc_qlog_implement(log, REC_CONGESTION_STATE_UPDATED, __func__,
+                       "|new_state:%s|path_id:%ui|", names[state], ctl->ctl_path->path_id);
+#endif
+}
+
 void
 xqc_send_ctl_destroy(xqc_send_ctl_t *send_ctl)
 {
+    xqc_qlog_send_gate(send_ctl, XQC_SEND_WAIT_RESET);
     xqc_log(send_ctl->ctl_conn->log, XQC_LOG_DEBUG, "|destroy|");
 
     /* 从上到下4个pns的遍历，全都不一样 */
@@ -207,6 +240,7 @@ xqc_send_ctl_destroy(xqc_send_ctl_t *send_ctl)
 void
 xqc_send_ctl_reset(xqc_send_ctl_t *send_ctl)
 {
+    xqc_qlog_send_gate(send_ctl, XQC_SEND_WAIT_RESET);
     xqc_connection_t *conn = send_ctl->ctl_conn;
     xqc_path_ctx_t *path = send_ctl->ctl_path;
 
@@ -458,6 +492,7 @@ xqc_send_packet_cwnd_allows(xqc_send_ctl_t *send_ctl,
         if (!xqc_send_ctl_can_send(send_ctl, packet_out, schedule_bytes)) {
             xqc_log(conn->log, XQC_LOG_DEBUG, 
                     "|blocked by congestion control|po_sz:%ud|", packet_out->po_used_size);
+            xqc_qlog_send_gate(send_ctl, XQC_SEND_WAIT_CWND);
             if (packet_out->po_send_cwnd_blk_ts == 0) {
                 packet_out->po_send_cwnd_blk_ts = now;
             }
@@ -481,6 +516,7 @@ xqc_send_packet_pacer_allows(xqc_send_ctl_t *send_ctl,
                     schedule_bytes + packet_out->po_used_size)) 
             {
                 xqc_log(conn->log, XQC_LOG_DEBUG, "|pacing blocked|");
+                xqc_qlog_send_gate(send_ctl, XQC_SEND_WAIT_PACING);
                 if (packet_out->po_send_pacing_blk_ts == 0) {
                     packet_out->po_send_pacing_blk_ts = now;
                 }
@@ -496,8 +532,12 @@ xqc_bool_t
 xqc_send_packet_check_cc(xqc_send_ctl_t *send_ctl, 
     xqc_packet_out_t *po, uint32_t schedule_bytes, xqc_usec_t now)
 {
-    return xqc_send_packet_cwnd_allows(send_ctl, po, schedule_bytes, now)
-           && xqc_send_packet_pacer_allows(send_ctl, po, schedule_bytes, now);
+    xqc_bool_t allowed = xqc_send_packet_cwnd_allows(send_ctl, po, schedule_bytes, now)
+                         && xqc_send_packet_pacer_allows(send_ctl, po, schedule_bytes, now);
+    if (allowed && XQC_CAN_IN_FLIGHT(po->po_frame_types)) {
+        xqc_qlog_send_gate(send_ctl, XQC_SEND_READY);
+    }
+    return allowed;
 }
 
 

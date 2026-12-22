@@ -232,14 +232,35 @@ xqc_log_TRA_PACKET_SENT_callback(xqc_log_t *log, const char *func, xqc_connectio
     xqc_packet_out_t *packet_out, xqc_path_ctx_t *path, xqc_usec_t send_time, ssize_t sent, xqc_bool_t with_pn)
 {
     if (with_pn) {
+        const xqc_packet_out_t *origin = packet_out->po_origin;
+        const char *extra = "";
+        char recovery[192];
+        if (origin != NULL) {
+            /* PTO copies carry the path flag. TLP may be set on the original
+             * only after copying. Do not attribute reinjections to loss. */
+            xqc_bool_t pto = packet_out->po_path_flag & XQC_PATH_SPECIFIED_BY_PTO;
+            xqc_bool_t lost = packet_out->po_flag & XQC_POF_LOST;
+            const char *reason = pto ? "pto" : lost ? "loss"
+                : (packet_out->po_flag & XQC_POF_REINJECTED_REPLICA) ? "reinjection" : "copy";
+            /* Legacy readers count any nonzero origin_pktnum as recovery. */
+            const char *field = (pto || lost) ? "is_retransmission:1|origin_pktnum" : "copy_of_pktnum";
+            snprintf(recovery, sizeof(recovery),
+                     "%s:%llu|origin_path_id:%llu|origin_pkt_pns:%d|retransmit_reason:%s|", field,
+                     (unsigned long long) origin->po_pkt.pkt_num,
+                     (unsigned long long) origin->po_path_id,
+                     (int) origin->po_pkt.pkt_pns, reason);
+            extra = recovery;
+        } else if (packet_out->po_path_flag & XQC_PATH_SPECIFIED_BY_PTO) {
+            extra = "probe:pto|";
+        }
         xqc_qlog_implement(log, TRA_PACKET_SENT, func,
                         "|<==|conn:%p|path_id:%ui|pkt_pns:%d|pkt_type:%s|pkt_num:%ui|size:%d|frame_flag:%s|"
-                        "sent:%z|inflight:%ud|now:%ui|stream_id:%ui|stream_offset:%ui|",
+                        "sent:%z|inflight:%ud|now:%ui|stream_id:%ui|stream_offset:%ui|%s",
                         conn, path->path_id, packet_out->po_pkt.pkt_pns, 
                         xqc_pkt_type_2_str(packet_out->po_pkt.pkt_type), packet_out->po_pkt.pkt_num,
                         packet_out->po_used_size, xqc_frame_type_2_str(log->engine, packet_out->po_frame_types),
                         sent, path->path_send_ctl->ctl_bytes_in_flight, send_time, 
-                        packet_out->po_stream_id, packet_out->po_stream_offset);
+                        packet_out->po_stream_id, packet_out->po_stream_offset, extra);
     } else {
         xqc_qlog_implement(log, TRA_PACKET_SENT, func,
                        "|<==|conn:%p|path_id:%ui|pkt_type:%s|pkt_pns:%d|frame_flag:%s|size:%ud|sent:%z|",

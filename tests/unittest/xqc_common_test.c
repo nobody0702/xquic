@@ -50,6 +50,95 @@ xqc_test_qlog_bbr_metrics(void)
 }
 
 void
+xqc_test_qlog_recovery(void)
+{
+    char line[XQC_MAX_LOG_LEN] = {0};
+    xqc_log_callbacks_t callbacks = {.xqc_qlog_event_write = capture_qlog};
+    xqc_engine_t engine = {0};
+    xqc_log_t log = {.log_event = 1, .qlog_importance = EVENT_IMPORTANCE_EXTRA,
+        .log_callbacks = &callbacks, .user_data = line, .engine = &engine};
+    xqc_connection_t conn = {.log = &log};
+    xqc_send_ctl_t ctl = {.ctl_conn = &conn};
+    xqc_path_ctx_t path = {.path_id = 3, .path_send_ctl = &ctl};
+    xqc_packet_out_t origin = {.po_path_id = 2};
+    origin.po_pkt.pkt_pns = XQC_PNS_APP_DATA;
+    xqc_packet_out_t po = {.po_frame_types = XQC_FRAME_BIT_STREAM};
+    po.po_pkt.pkt_num = 108;
+
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 1, 100, 1);
+    CU_ASSERT_PTR_NULL(strstr(line, "origin_pktnum"));
+    po.po_path_flag = XQC_PATH_SPECIFIED_BY_PTO;
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 2, 100, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|probe:pto|"));
+    CU_ASSERT_PTR_NULL(strstr(line, "is_retransmission"));
+    po.po_origin = &origin;
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 3, 100, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|is_retransmission:1|origin_pktnum:0|"
+        "origin_path_id:2|origin_pkt_pns:2|retransmit_reason:pto|"));
+    po.po_path_flag = 0;
+    origin.po_pkt.pkt_num = 9000000001ULL;
+    po.po_flag = XQC_POF_LOST;
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 4, 100, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|origin_pktnum:9000000001|"));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|retransmit_reason:loss|"));
+    po.po_flag = XQC_POF_REINJECTED_REPLICA;
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 5, 100, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|retransmit_reason:reinjection|"));
+    CU_ASSERT_PTR_NULL(strstr(line, "origin_pktnum"));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|copy_of_pktnum:9000000001|"));
+    po.po_flag = 0;
+    xqc_log_TRA_PACKET_SENT_callback(&log, __func__, &conn, &po, &path, 6, 100, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|retransmit_reason:copy|"));
+    CU_ASSERT_PTR_NULL(strstr(line, "is_retransmission"));
+}
+
+void
+xqc_test_qlog_send_gates(void)
+{
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    char line[XQC_MAX_LOG_LEN] = {0};
+    xqc_log_callbacks_t callbacks = {.xqc_qlog_event_write = capture_qlog};
+    xqc_log_t log = {.log_event = 1, .qlog_importance = EVENT_IMPORTANCE_EXTRA,
+                     .log_callbacks = &callbacks, .user_data = line};
+    xqc_connection_t conn = {.log = &log};
+    xqc_bbr_t bbr = {.congestion_window = 100};
+    xqc_cong_ctrl_callback_t cc = xqc_bbr_cb;
+    xqc_path_ctx_t path = {.path_id = 3};
+    xqc_send_ctl_t ctl = {.ctl_conn = &conn, .ctl_path = &path,
+        .ctl_cong_callback = &cc, .ctl_cong = &bbr};
+    xqc_packet_out_t po = {.po_frame_types = XQC_FRAME_BIT_STREAM, .po_used_size = 200};
+
+    CU_ASSERT_FALSE(xqc_send_packet_cwnd_allows(&ctl, &po, 0, 0));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|new_state:cwnd_blocked|path_id:3|"));
+    line[0] = 0;
+    for (unsigned i = 0; i < 100; i++) {
+        CU_ASSERT_FALSE(xqc_send_packet_check_cc(&ctl, &po, 0, i + 1));
+    }
+    CU_ASSERT_EQUAL(line[0], 0);
+    po.po_frame_types = XQC_FRAME_BIT_ACK;
+    CU_ASSERT_TRUE(xqc_send_packet_check_cc(&ctl, &po, 0, 102));
+    CU_ASSERT_EQUAL(line[0], 0);
+    po.po_frame_types = XQC_FRAME_BIT_STREAM;
+    bbr.congestion_window = 500;
+    ctl.ctl_pacing.pacing_on = 1;
+    ctl.ctl_pacing.ctl_ctx = &ctl;
+    ctl.path_timer_manager.timer[XQC_TIMER_PACING].timer_is_set = 1;
+    CU_ASSERT_FALSE(xqc_send_packet_check_cc(&ctl, &po, 0, 103));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|new_state:pacing_blocked|path_id:3|"));
+    ctl.ctl_pacing.pacing_on = 0;
+    CU_ASSERT_TRUE(xqc_send_packet_check_cc(&ctl, &po, 0, 104));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|new_state:send_unblocked|path_id:3|"));
+    CU_ASSERT_FALSE(xqc_send_packet_check_cc(&ctl, &po, 400, 105));
+    xqc_send_ctl_destroy(&ctl);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|new_state:send_wait_reset|"));
+    log.log_event = 0;
+    line[0] = 0;
+    CU_ASSERT_FALSE(xqc_send_packet_check_cc(&ctl, &po, 400, 106));
+    CU_ASSERT_EQUAL(line[0], 0);
+#endif
+}
+
+void
 xqc_test_pool_allocation_alignment(void)
 {
     xqc_memory_pool_t *pool = xqc_create_pool(4096);
