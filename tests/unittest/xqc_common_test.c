@@ -14,6 +14,8 @@
 
 #include "src/common/xqc_log_event_callback.h"
 #include "src/transport/xqc_send_ctl.h"
+#include "src/transport/xqc_send_queue.h"
+#include "src/transport/xqc_timer.h"
 #include "src/congestion_control/xqc_bbr.h"
 
 static void
@@ -30,7 +32,8 @@ xqc_test_qlog_bbr_metrics(void)
 {
     char line[XQC_MAX_LOG_LEN] = {0};
     xqc_log_callbacks_t callbacks = {.xqc_qlog_event_write = capture_qlog};
-    xqc_log_t log = {.log_event = 1, .qlog_importance = EVENT_IMPORTANCE_EXTRA,
+    xqc_log_t log = {.log_event = 1, .log_level_name = 1,
+                     .qlog_importance = EVENT_IMPORTANCE_EXTRA,
                      .log_callbacks = &callbacks, .user_data = line};
     xqc_bbr_t bbr = {.min_rtt = 69418};
     xqc_cong_ctrl_callback_t cc = xqc_bbr_cb;
@@ -47,6 +50,44 @@ xqc_test_qlog_bbr_metrics(void)
     ctl.ctl_rttvar = 4294967301ULL;
     xqc_log_REC_METRICS_UPDATED_callback(&log, __func__, &ctl);
     CU_ASSERT_PTR_NOT_NULL(strstr(line, "|ctl_rttvar:4294967301|pto_count:1|min_rtt:69418|"));
+
+#if defined(XQC_ENABLE_EVENT_LOG) && !defined(XQC_DISABLE_LOG)
+    /* Real PTO timeout on an established connection must emit pto_count:1 before ACK reset. */
+    xqc_memory_pool_t *pool = xqc_create_pool(4096);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(pool);
+    xqc_connection_t *conn = xqc_calloc(1, sizeof(xqc_connection_t));
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn);
+    conn->log = &log;
+    conn->conn_pool = pool;
+    conn->conn_type = XQC_CONN_TYPE_SERVER;
+    conn->conn_flag = XQC_CONN_FLAG_HANDSHAKE_COMPLETED | XQC_CONN_FLAG_ADDR_VALIDATED;
+    conn->conn_settings.pto_backoff_factor = 2.0;
+    xqc_init_list_head(&conn->conn_paths_list);
+    conn->conn_send_queue = xqc_send_queue_create(conn);
+    CU_ASSERT_PTR_NOT_NULL_FATAL(conn->conn_send_queue);
+    xqc_path_ctx_t *path = xqc_calloc(1, sizeof(xqc_path_ctx_t));
+    CU_ASSERT_PTR_NOT_NULL_FATAL(path);
+    path->path_id = 0;
+    path->parent_conn = conn;
+    path->path_send_ctl = &ctl;
+    ctl.ctl_conn = conn;
+    ctl.ctl_path = path;
+    ctl.ctl_pto_count = 0;
+    ctl.ctl_bytes_in_flight = 1200;
+    ctl.ctl_bytes_ack_eliciting_inflight[XQC_PNS_APP_DATA] = 1200;
+    ctl.ctl_time_of_last_sent_ack_eliciting_packet[XQC_PNS_APP_DATA] = 1000;
+    xqc_timer_init(&ctl.path_timer_manager, &log, &ctl);
+    line[0] = 0;
+    ctl.path_timer_manager.timer[XQC_TIMER_LOSS_DETECTION].timeout_cb(
+        XQC_TIMER_LOSS_DETECTION, 200000, &ctl);
+    CU_ASSERT_EQUAL(ctl.ctl_pto_count, 1);
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "[rec_metrics_updated]"));
+    CU_ASSERT_PTR_NOT_NULL(strstr(line, "|pto_count:1|min_rtt:69418|"));
+    xqc_send_queue_destroy(conn->conn_send_queue);
+    xqc_free(path);
+    xqc_free(conn);
+    xqc_destroy_pool(pool);
+#endif
 }
 
 void
